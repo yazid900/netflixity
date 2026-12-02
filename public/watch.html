@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#0a0a0c" />
+    <title>CineMax Player</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <style>
+      :root {
+        --bg: #0a0a0c;
+        --accent: #e50914;
+        --text: #fff;
+        --border: rgba(255, 255, 255, 0.15);
+      }
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+        -webkit-tap-highlight-color: transparent;
+      }
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        background: #000;
+        color: var(--text);
+        font-family: -apple-system, sans-serif;
+        overflow: hidden;
+      }
+
+      /* إطار الفيديو يملأ الشاشة بالكامل */
+      #player-wrap {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 100vw;
+        height: 100vh;
+        z-index: 1;
+      }
+      #player {
+        width: 100%;
+        height: 100%;
+        border: 0;
+        background: #000;
+        display: block;
+      }
+
+      #loading {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 20px;
+        background: var(--bg);
+        z-index: 20;
+      }
+      .spinner {
+        width: 44px;
+        height: 44px;
+        border: 3px solid rgba(255, 255, 255, 0.1);
+        border-top-color: var(--accent);
+        border-radius: 50%;
+        animation: spin 0.9s linear infinite;
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+
+      /* الشريط العلوي يختفي ليصبح المشهد كاملاً */
+      #topbar {
+        position: absolute;
+        top: 0;
+        left: 0;
+        right: 0;
+        padding: 16px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        background: linear-gradient(to bottom, rgba(0, 0, 0, 0.8), transparent);
+        z-index: 15;
+        transition: opacity 0.3s;
+      }
+      #topbar.hidden {
+        opacity: 0;
+        pointer-events: none;
+      }
+      #topbar h1 {
+        font-size: 14px;
+        font-weight: 700;
+        max-width: 80%;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      #close-btn {
+        width: 36px;
+        height: 36px;
+        border-radius: 50%;
+        background: rgba(255, 255, 255, 0.15);
+        border: none;
+        color: var(--text);
+        font-size: 16px;
+        cursor: pointer;
+      }
+
+      /* أزرار السيرفرات في الأسفل */
+      #bottombar {
+        position: absolute;
+        bottom: 20px;
+        left: 0;
+        right: 0;
+        padding: 0 16px;
+        display: flex;
+        justify-content: center;
+        gap: 8px;
+        z-index: 15;
+        transition: opacity 0.3s;
+      }
+      #bottombar.hidden {
+        opacity: 0;
+        pointer-events: none;
+      }
+      #meta span {
+        font-size: 12px;
+        color: var(--text);
+        padding: 8px 16px;
+        background: rgba(0, 0, 0, 0.6);
+        backdrop-filter: blur(10px);
+        border: 1px solid var(--border);
+        border-radius: 20px;
+        cursor: pointer;
+        transition: all 0.2s;
+      }
+      #meta span.active {
+        background: var(--accent);
+        border-color: var(--accent);
+      }
+
+      #error-screen {
+        position: absolute;
+        inset: 0;
+        display: none;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 16px;
+        padding: 32px;
+        text-align: center;
+        background: var(--bg);
+        z-index: 25;
+      }
+      #error-screen.show {
+        display: flex;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="loading">
+      <div class="spinner"></div>
+      <p>جاري تحميل المشغّل...</p>
+    </div>
+
+    <div id="player-wrap">
+      <iframe
+        id="player"
+        allowfullscreen
+        allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
+        referrerpolicy="origin"
+      ></iframe>
+    </div>
+
+    <div id="topbar">
+      <h1 id="title">-</h1>
+      <button id="close-btn" aria-label="إغلاق">✕</button>
+    </div>
+
+    <div id="bottombar">
+      <div id="meta"></div>
+    </div>
+
+    <div id="error-screen">
+      <h2>⚠️ تعذر تشغيل المشغّل</h2>
+      <p id="error-msg">
+        قد يكون هذا السيرفر غير متاح حالياً. جرّب سيرفراً آخر أو افتح الرابط في
+        المتصفح.
+      </p>
+      <button id="open-external">🌐 فتح في المتصفح</button>
+    </div>
+
+    <script>
+      "use strict";
+
+      const tg = window.Telegram?.WebApp;
+      if (tg) {
+        tg.ready();
+        tg.expand();
+        try {
+          tg.setHeaderColor("#0a0a0c");
+          tg.setBackgroundColor("#0a0a0c");
+        } catch {}
+      }
+
+      const params = new URLSearchParams(location.search);
+      const cfg = {
+        type: params.get("type") || "movie",
+        id: params.get("id") || "",
+        title: params.get("title") || "",
+        season: params.get("s") || "1",
+        episode: params.get("e") || "1",
+        provider: params.get("server") || "vaplayer",
+      };
+
+      const $loading = document.getElementById("loading");
+      const $player = document.getElementById("player");
+      const $error = document.getElementById("error-screen");
+      const $errorMsg = document.getElementById("error-msg");
+      const $title = document.getElementById("title");
+      const $meta = document.getElementById("meta");
+
+      $title.textContent =
+        cfg.title || (cfg.type === "movie" ? "فيلم" : "مسلسل");
+
+      document.getElementById("close-btn").onclick = () => {
+        if (tg?.close) tg.close();
+        else window.history.back();
+      };
+
+      function renderMeta(providers, activeProvider) {
+        $meta.innerHTML = "";
+        if (cfg.type === "series") {
+          const chip = document.createElement("span");
+          chip.textContent = `S${cfg.season}E${cfg.episode}`;
+          $meta.appendChild(chip);
+        }
+        providers.forEach((p) => {
+          const chip = document.createElement("span");
+          chip.textContent = p;
+          if (p === activeProvider) chip.classList.add("active");
+          chip.onclick = () => {
+            const u = new URL(location.href);
+            u.searchParams.set("server", p);
+            location.href = u.toString();
+          };
+          $meta.appendChild(chip);
+        });
+      }
+
+      let externalUrl = "";
+      function showError(msg) {
+        $loading.style.display = "none";
+        $errorMsg.textContent = msg || $errorMsg.textContent;
+        $error.classList.add("show");
+      }
+
+      document.getElementById("open-external").onclick = () => {
+        if (!externalUrl) return;
+        if (tg?.openLink) tg.openLink(externalUrl);
+        else window.open(externalUrl, "_blank", "noopener");
+      };
+
+      async function boot() {
+        if (!cfg.id) return showError("لم يتم تمرير معرّف صحيح.");
+
+        let bases = {
+          vaplayer: "https://vaplayer.ru/embed",
+          vidapi: "https://vidapi.ru/embed",
+          vidsrc: "https://vidsrc.sh",
+        };
+
+        try {
+          const r = await fetch("/api/public-settings", { cache: "no-store" });
+          if (r.ok) {
+            const st = await r.json();
+            if (st.VAPLAYER_BASE) bases.vaplayer = st.VAPLAYER_BASE;
+            if (st.VIDAPI_BASE) bases.vidapi = st.VIDAPI_BASE;
+            if (st.VIDSRC_BASE) bases.vidsrc = st.VIDSRC_BASE;
+          }
+        } catch (e) {
+          console.warn("settings fetch failed:", e);
+        }
+
+        renderMeta(Object.keys(bases), cfg.provider);
+
+        const base = (bases[cfg.provider] || bases.vaplayer).replace(
+          /\/+$/,
+          "",
+        );
+        const url =
+          cfg.type === "movie"
+            ? `${base}/movie/${cfg.id}`
+            : `${base}/tv/${cfg.id}/${cfg.season}/${cfg.episode}`;
+        externalUrl = url;
+
+        let loaded = false;
+        const loadTimer = setTimeout(() => {
+          if (!loaded)
+            showError(
+              "المشغّل يستغرق وقتاً طويلاً. جرّب سيرفراً آخر أو افتح في المتصفح.",
+            );
+        }, 15000);
+
+        $player.onload = () => {
+          loaded = true;
+          clearTimeout(loadTimer);
+          $loading.style.display = "none";
+        };
+        $player.onerror = () => {
+          clearTimeout(loadTimer);
+          showError("فشل تحميل المشغّل.");
+        };
+
+        $player.src = url;
+      }
+
+      boot();
+    </script>
+  </body>
+</html>
